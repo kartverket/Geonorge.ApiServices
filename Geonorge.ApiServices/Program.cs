@@ -8,8 +8,6 @@ using Serilog;
 using System;
 using System.Net;
 using System.Reflection;
-// ADD: prometheus-net namespaces
-using Prometheus;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -21,87 +19,93 @@ Log.Logger = new LoggerConfiguration()
         logEvent.RenderMessage().Contains("AuthenticationScheme: \"Basic\" was not authenticated"))
     .CreateLogger();
 
-builder.Host.UseSerilog();
-
-// Add services to the container.
-
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(c =>
+try
 {
-    c.AddSecurityDefinition("basic", new OpenApiSecurityScheme
-    {
-        Name = "Authorization",
-        Type = SecuritySchemeType.Http,
-        Scheme = "basic",
-        In = ParameterLocation.Header,
-        Description = "Basic Authentication header"
-    });
+    Log.Information("Starting application");
 
-    c.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+    builder.Host.UseSerilog();
+
+    // Add services to the container.
+
+    builder.Services.AddControllers();
+    builder.Services.AddEndpointsApiExplorer();
+    builder.Services.AddSwaggerGen(c =>
     {
+        c.AddSecurityDefinition("basic", new OpenApiSecurityScheme
         {
-            new OpenApiSecuritySchemeReference("basic", document),
-            new List<string>()
-        }
-    });
+            Name = "Authorization",
+            Type = SecuritySchemeType.Http,
+            Scheme = "basic",
+            In = ParameterLocation.Header,
+            Description = "Basic Authentication header"
+        });
 
-    c.SwaggerDoc("v1", new OpenApiInfo
-    {
-        Version = "v1",
-        Title = "Geonorge diverse APIer",
-        Description = "Diverse apier for metadata og dcat",
-        Contact = new OpenApiContact
+        c.AddSecurityRequirement(document => new OpenApiSecurityRequirement
         {
-            Name = "Geonorge",
-            Url = new Uri("https://www.geonorge.no/aktuelt/om-geonorge/")
-        },
+            {
+                new OpenApiSecuritySchemeReference("basic", document),
+                new List<string>()
+            }
+        });
+
+        c.SwaggerDoc("v1", new OpenApiInfo
+        {
+            Version = "v1",
+            Title = "Geonorge diverse APIer",
+            Description = "Diverse apier for metadata og dcat",
+            Contact = new OpenApiContact
+            {
+                Name = "Geonorge",
+                Url = new Uri("https://www.geonorge.no/aktuelt/om-geonorge/")
+            },
+        });
+
+        var xmlFilename = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
+        c.IncludeXmlComments(Path.Combine(AppContext.BaseDirectory, xmlFilename));
     });
 
-    var xmlFilename = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
-    c.IncludeXmlComments(Path.Combine(AppContext.BaseDirectory, xmlFilename));
-});
+    builder.Services.AddHttpClient();
 
-// Instrument outgoing HTTP requests (requires prometheus-net.HttpClient)
-builder.Services.AddHttpClient()
-    .UseHttpClientMetrics(); // records request duration, result codes, etc.
+    builder.Services.AddScoped<IMetadataService, MetadataService>();
+    builder.Services.AddScoped<IMetadataChecker, MetadataChecker>();
+    builder.Services.AddScoped<IDcatService, DcatService>();
+    builder.Services.AddScoped<IFeedService, FeedService>();
+    builder.Services.AddScoped<IAtomFeedParser, AtomFeedParser>();
+    ConfigureProxy(builder.Configuration);
 
-builder.Services.AddScoped<IMetadataService, MetadataService>();
-builder.Services.AddScoped<IMetadataChecker, MetadataChecker>();
-builder.Services.AddScoped<IDcatService, DcatService>();
-builder.Services.AddScoped<IFeedService, FeedService>();
-builder.Services.AddScoped<IAtomFeedParser, AtomFeedParser>();
-ConfigureProxy(builder.Configuration);
+    builder.Services.AddAuthentication("Basic")
+        .AddScheme<AuthenticationSchemeOptions, BasicAuthenticationHandler>("Basic", null);
 
-builder.Services.AddAuthentication("Basic")
-    .AddScheme<AuthenticationSchemeOptions, BasicAuthenticationHandler>("Basic", null);
+    builder.Services.AddAuthorization();
 
-builder.Services.AddAuthorization();
+    var app = builder.Build();
 
-var app = builder.Build();
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "Geonorge diverse APIer");
+        c.RoutePrefix = string.Empty;
+        c.InjectStylesheet("custom.css");
+    });
 
-// Start a dedicated metrics server on another port (e.g., 9100)
-var metricsServer = new KestrelMetricServer(port: 9100, url: "/metrics");
-metricsServer.Start();
+    app.UseHttpsRedirection();
+    app.UseStaticFiles();
+    app.UseRouting();
+    app.UseAuthentication();
+    app.UseAuthorization();
+    app.MapControllers();
 
-app.UseHttpMetrics();
-
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+    app.Run();
+}
+catch (Exception ex)
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "Geonorge diverse APIer");
-    c.RoutePrefix = string.Empty;
-    c.InjectStylesheet("custom.css");
-});
-
-app.UseHttpsRedirection();
-app.UseStaticFiles();
-app.UseRouting();
-app.UseAuthentication();
-app.UseAuthorization();
-app.MapControllers();
-
-app.Run();
+    Log.Fatal(ex, "Application terminated unexpectedly during startup");
+    throw;
+}
+finally
+{
+    Log.CloseAndFlush();
+}
 
 static void ConfigureProxy(IConfiguration settings)
 {
